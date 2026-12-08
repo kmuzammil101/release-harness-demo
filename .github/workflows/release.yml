@@ -1,0 +1,86 @@
+name: Release
+
+# Push a tag like v1.4.0 to start a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.ref_name }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - run: npm run check:migrations
+
+  staging:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run migrations (expand only)
+        run: bash scripts/migrate.sh staging
+      - name: Deploy at 100% to staging
+        run: bash scripts/deploy.sh staging "$VERSION" 100
+      - name: Smoke test gate
+        run: bash scripts/smoke-test.sh "${{ vars.STAGING_URL }}" "$VERSION"
+
+  canary:
+    needs: staging
+    runs-on: ubuntu-latest
+    environment: production-canary
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run migrations (expand only)
+        run: bash scripts/migrate.sh production
+      - name: Deploy to 10% of production traffic
+        run: bash scripts/deploy.sh production "$VERSION" 10
+      - name: Smoke test gate
+        run: bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}"
+      - name: Bake for 10 minutes and re-check
+        run: |
+          sleep 600
+          bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}"
+
+  promote:
+    needs: canary
+    runs-on: ubuntu-latest
+    # This environment has required reviewers, so a human approves the full rollout.
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to 100% of production traffic
+        run: bash scripts/deploy.sh production "$VERSION" 100
+      - name: Smoke test gate
+        run: bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}" "$VERSION"
+
+  rollback:
+    needs: [canary, promote]
+    if: always() && (needs.canary.result == 'failure' || needs.promote.result == 'failure')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Find last good version (previous tag)
+        id: prev
+        run: echo "version=$(git describe --tags --abbrev=0 "$VERSION^")" >> "$GITHUB_OUTPUT"
+      - name: Roll production back
+        run: bash scripts/rollback.sh production "${{ steps.prev.outputs.version }}"
+      - name: Verify the rollback
+        run: bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}" "${{ steps.prev.outputs.version }}"

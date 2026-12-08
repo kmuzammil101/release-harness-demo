@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "release-tools": {
+      "command": "node",
+      "args": ["tools/release-mcp-server.js"]
+    }
+  }
+}

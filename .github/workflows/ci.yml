@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        run: npm test
+      - name: Migration safety check
+        run: npm run check:migrations
+      - name: Boot app and smoke test it
+        run: |
+          APP_VERSION=ci-${{ github.sha }} PORT=3000 node app/server.js &
+          sleep 2
+          bash scripts/smoke-test.sh http://127.0.0.1:3000 ci-${{ github.sha }}
