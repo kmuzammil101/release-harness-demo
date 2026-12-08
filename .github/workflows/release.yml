@@ -1,6 +1,8 @@
 name: Release
 
-# Push a tag like v1.4.0 to start a release.
+# Push a tag like v1.0.0 to start a release.
+# DEMO MODE: each job boots the app on the runner so the smoke tests have something real to hit.
+# In a real setup, deploy.sh updates your infrastructure and the smoke tests hit the live URL.
 on:
   push:
     tags: ["v*"]
@@ -14,6 +16,8 @@ concurrency:
 
 env:
   VERSION: ${{ github.ref_name }}
+  APP_URL: http://127.0.0.1:3000
+  BAKE_SECONDS: ${{ vars.BAKE_SECONDS || '600' }}
 
 jobs:
   verify:
@@ -36,8 +40,12 @@ jobs:
         run: bash scripts/migrate.sh staging
       - name: Deploy at 100% to staging
         run: bash scripts/deploy.sh staging "$VERSION" 100
+      - name: Start app (demo mode)
+        run: |
+          APP_VERSION="$VERSION" PORT=3000 nohup node app/server.js > app.log 2>&1 &
+          sleep 2
       - name: Smoke test gate
-        run: bash scripts/smoke-test.sh "${{ vars.STAGING_URL }}" "$VERSION"
+        run: bash scripts/smoke-test.sh "$APP_URL" "$VERSION"
 
   canary:
     needs: staging
@@ -49,12 +57,16 @@ jobs:
         run: bash scripts/migrate.sh production
       - name: Deploy to 10% of production traffic
         run: bash scripts/deploy.sh production "$VERSION" 10
-      - name: Smoke test gate
-        run: bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}"
-      - name: Bake for 10 minutes and re-check
+      - name: Start app (demo mode)
         run: |
-          sleep 600
-          bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}"
+          APP_VERSION="$VERSION" PORT=3000 nohup node app/server.js > app.log 2>&1 &
+          sleep 2
+      - name: Smoke test gate
+        run: bash scripts/smoke-test.sh "$APP_URL" "$VERSION"
+      - name: Bake, then re-check
+        run: |
+          sleep "$BAKE_SECONDS"
+          bash scripts/smoke-test.sh "$APP_URL" "$VERSION"
 
   promote:
     needs: canary
@@ -65,14 +77,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Deploy to 100% of production traffic
         run: bash scripts/deploy.sh production "$VERSION" 100
+      - name: Start app (demo mode)
+        run: |
+          APP_VERSION="$VERSION" PORT=3000 nohup node app/server.js > app.log 2>&1 &
+          sleep 2
       - name: Smoke test gate
-        run: bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}" "$VERSION"
+        run: bash scripts/smoke-test.sh "$APP_URL" "$VERSION"
 
   rollback:
     needs: [canary, promote]
     if: always() && (needs.canary.result == 'failure' || needs.promote.result == 'failure')
     runs-on: ubuntu-latest
-    environment: production
+    # No approval gate here on purpose: rollback must be fast.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,5 +98,9 @@ jobs:
         run: echo "version=$(git describe --tags --abbrev=0 "$VERSION^")" >> "$GITHUB_OUTPUT"
       - name: Roll production back
         run: bash scripts/rollback.sh production "${{ steps.prev.outputs.version }}"
+      - name: Start previous version (demo mode)
+        run: |
+          APP_VERSION="${{ steps.prev.outputs.version }}" PORT=3000 nohup node app/server.js > app.log 2>&1 &
+          sleep 2
       - name: Verify the rollback
-        run: bash scripts/smoke-test.sh "${{ vars.PRODUCTION_URL }}" "${{ steps.prev.outputs.version }}"
+        run: bash scripts/smoke-test.sh "$APP_URL" "${{ steps.prev.outputs.version }}"
