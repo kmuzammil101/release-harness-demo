@@ -6,7 +6,7 @@ const PORT = process.env.PORT || 3000;
 function handler(req, res) {
   if (req.url === "/health") {
     // Demo only: a version tagged "broken" fails its health check, to show the rollback.
-    if (VERSION.includes("broken")) {
+    if (VERSION.includes("broken") && process.uptime() > 15) {
       res.writeHead(500, { "content-type": "application/json" });
       return res.end(JSON.stringify({ status: "unhealthy" }));
     }
